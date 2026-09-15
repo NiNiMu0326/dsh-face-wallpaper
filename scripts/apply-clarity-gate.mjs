@@ -44,7 +44,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { USED, NO_USED, PREVIEWS, FACE_RECORD, STATE, isPhoto } from '../lib/paths.js'
 import { readRecord, writeRecord } from '../lib/record.js'
-import { solveSubjectCrop, coverScale, KEEPOUT, CLARITY_MAX_UPSCALE, REFERENCE_DPR, cssClarityFor } from '../lib/geometry.js'
+import { solveSubjectCrop, coverScale, KEEPOUT, CLARITY_MAX_UPSCALE, REFERENCE_DPR, MAX_SCALE, cssClarityFor } from '../lib/geometry.js'
 
 const args = process.argv.slice(2)
 const opt = (name, fallback) => {
@@ -85,10 +85,10 @@ function measure(entry) {
     face,
   }
   const sCover = coverScale(entry.width, entry.height, VIEWPORT.width, VIEWPORT.height)
-  const crop = solveSubjectCrop(subject, VIEWPORT, { keepout: KEEPOUT, clarity: CLARITY })
+  const crop = solveSubjectCrop(subject, VIEWPORT, { maxScale: MAX_SCALE, keepout: KEEPOUT, clarity: CLARITY })
   // What it WOULD have been painted at, had clarity not refused it: the solver
   // stops at the refusal, so the report needs its own number for "how soft".
-  const unclamped = solveSubjectCrop(subject, VIEWPORT, { keepout: KEEPOUT, clarity: 0 })
+  const unclamped = solveSubjectCrop(subject, VIEWPORT, { maxScale: MAX_SCALE, keepout: KEEPOUT, clarity: 0 })
   return { sCover, crop, wouldBe: unclamped.ok ? unclamped.scale : sCover }
 }
 
@@ -159,10 +159,17 @@ function main() {
     }
 
     if (APPLY) {
+      // `--limit` bounds the ACTION, not just the table above. It is documented
+      // as a cap on how much a pass touches, and it used to be spent entirely on
+      // the `worst N` printout — so `--apply --limit 5` reported five rows and
+      // then moved every dropped photo in the library. Worst-first, because that
+      // is the order the report already argues in.
+      const doomed = dropped.slice().sort((a, b) => b.wouldBe - a.wouldBe).slice(0, LIMIT)
+      log(`\napplying to ${doomed.length} of ${dropped.length} dropped photo(s) — worst first, capped at --limit ${LIMIT}`)
       let moved = 0
       let previews = 0
       let failed = 0
-      for (const d of dropped) {
+      for (const d of doomed) {
         try {
           fs.renameSync(path.join(USED, d.file), path.join(NO_USED, d.file))
           moved++
@@ -178,9 +185,10 @@ function main() {
         record.delete(d.file)
       }
       writeRecord(FACE_RECORD, record)
-      log(`\nmoved to no_used/: ${moved}   thumbnails removed: ${previews}   failed: ${failed}`)
+      log(`moved to no_used/: ${moved}   thumbnails removed: ${previews}   failed: ${failed}`)
       log(`record entries now: ${record.size}`)
       log('the plugin serves from used/, so these stop being wallpapers immediately')
+      if (doomed.length < dropped.length) log(`\n${dropped.length - doomed.length} more are still over the ceiling; re-run to continue (nothing was moved twice).`)
     } else {
       const out = path.join(STATE, 'clarity-gate-dry-run.json')
       fs.mkdirSync(path.dirname(out), { recursive: true })

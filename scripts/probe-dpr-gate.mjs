@@ -21,6 +21,7 @@
 const ROUTE = 'http://127.0.0.1:3080/dsh-face-wallpaper/manifest.json'
 const DPR = Number(process.argv[2] || 1.25)
 
+/** The reference viewport, and the window this library is judged for. */
 const CANDIDATES = [
   { w: 1528, h: 732, label: 'the window this library is judged for' },
   { w: 1528, h: 680, label: 'the classifier reference viewport' },
@@ -37,17 +38,28 @@ console.log('density', DPR, '- a crop is soft when scale x density > 1\n')
 console.log('viewport     items   enlarged   share   worst   max scale   note')
 const sets = new Map()
 for (const c of CANDIDATES) {
-  const body = await getJson(ROUTE + '?w=' + c.w + '&h=' + c.h)
-  const over = body.items.filter((i) => i.scale * DPR > 1 + 1e-6)
+  // `dpr` has to go along, not just be used for the comparison here: the server
+  // gates what it serves with `scale * dpr <= 1` and reads the density from this
+  // query, defaulting to the reference 1.25 when it is absent. Asking for the
+  // crops at one density and then judging them against another compares two
+  // different rules, and the census below would report as "enlarged" photos the
+  // server had already refused to serve at that density.
+  const body = await getJson(ROUTE + '?w=' + c.w + '&h=' + c.h + '&dpr=' + DPR)
+  const items = body.items || []
+  const over = items.filter((i) => i.scale * DPR > 1 + 1e-6)
   sets.set(c.w + 'x' + c.h, new Set(over.map((i) => i.file)))
+  // An empty set is a real answer (nothing was served at all) and must not print
+  // NaN, which is what dividing by zero items did.
   const worst = over.reduce((m, i) => Math.max(m, i.scale * DPR), 0)
+  const share = items.length ? ((over.length / items.length) * 100).toFixed(1) + '%' : '-'
+  const maxScale = items.length ? Math.max(...items.map((i) => i.scale)).toFixed(4) : '-'
   console.log(
     (c.w + 'x' + c.h).padEnd(12),
-    String(body.items.length).padStart(5),
+    String(items.length).padStart(5),
     String(over.length).padStart(10),
-    ((over.length / body.items.length) * 100).toFixed(1).padStart(7) + '%',
-    worst.toFixed(4).padStart(8),
-    Math.max(...body.items.map((i) => i.scale)).toFixed(4).padStart(11),
+    share.padStart(7),
+    (over.length ? worst.toFixed(4) : '-').padStart(8),
+    maxScale.padStart(11),
     ' ' + c.label)
 }
 
