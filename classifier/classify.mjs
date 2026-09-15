@@ -10,6 +10,12 @@
  *   node classifier/classify.mjs             the queue, capped at --limit (20)
  *   node classifier/classify.mjs --all       the whole queue
  *   node classifier/classify.mjs --dry-run   decide, report, move nothing
+ *   node classifier/classify.mjs --gate-heights 900,1600,2200
+ *                                            also reject photos that stop being
+ *                                            crisp in a taller window
+ *   node classifier/classify.mjs --force-requeue
+ *                                            allow a wholesale requeue of used/
+ *                                            even when it looks like a lost record
  *
  * ## What "usable" means
  *
@@ -34,8 +40,8 @@ import path from 'node:path'
 import sharp from 'sharp'
 import { createDetector } from '../lib/detect.js'
 import { detectFaces } from '../lib/faces.js'
-import { entryIsFresh, readRecord, writeRecord, reconcile, recordEntry } from '../lib/record.js'
-import { solveSubjectCrop, coverScale, faceIoU, KEEPOUT, FACE_CLEARANCE, REFERENCE_DPR, cssClarityFor } from '../lib/geometry.js'
+import { entryIsFresh, readRecord, writeRecord, reconcile, recordEntry, requeueLooksLikeDataLoss } from '../lib/record.js'
+import { solveSubjectCrop, coverScale, faceIoU, KEEPOUT, FACE_CLEARANCE, REFERENCE_DPR, MAX_SCALE, cssClarityFor } from '../lib/geometry.js'
 import { ROOT, RAW, USED, NO_USED, PREVIEWS, FACE_RECORD, REPORT, REJECT_LOG, isPhoto } from '../lib/paths.js'
 
 const args = process.argv.slice(2)
@@ -49,6 +55,15 @@ const opt = (n, d) => { const i = args.indexOf(n); return i >= 0 && args[i + 1] 
 const ALL = args.includes('--all')
 const LIMIT = ALL ? Infinity : Number(opt('--limit', '20'))
 const DRY = args.includes('--dry-run')
+/**
+ * Take the whole of `used/` back to the queue even when that looks like a lost
+ * record rather than a lost run (see requeueLooksLikeDataLoss).
+ *
+ * The refusal it overrides exists because the destructive reading of "no entry
+ * for this photo" is unrecoverable in one run; this flag is the escape hatch for
+ * the case where the user really does want everything re-detected.
+ */
+const FORCE_REQUEUE = args.includes('--force-requeue')
 
 const [VW, VH] = opt('--viewport', '1528x680').split('x').map(Number)
 const VIEWPORT = { width: VW, height: VH }
@@ -63,7 +78,8 @@ const GATE_HEIGHTS = (opt('--gate-heights', '') || '')
 
 /** Below this a detected face is not worth framing. */
 const MIN_SCORE = 0.7
-const MAX_SCALE = 1.6
+// MAX_SCALE comes from geometry.js: it is the solver's ceiling, and the
+// clarity-gate script re-decides by the same number.
 
 /**
  * The clarity gate: the largest enlargement a wallpaper may be painted at.
@@ -256,10 +272,18 @@ async function evaluate(srcPath, recorded, det) {
     for (const height of GATE_HEIGHTS) {
       const at = solveSubjectCrop(subject, { width: VIEWPORT.width, height }, { maxScale: MAX_SCALE, clarity: CLARITY, keepout: KEEPOUT })
       if (at.ok) continue
+      // A failed solve carries only a reason — the `too-soft` returns leave before
+      // any scale is chosen, so there is no `coverScale` on the object to read.
+      // The number wanted here is the covering scale of THIS window, which is a
+      // property of the photo and the height alone, so compute it rather than
+      // reaching for a field that was never set. (Reading `at.coverScale` threw a
+      // TypeError out of evaluate — outside every try/catch — and aborted the whole
+      // run, on exactly the photos this gate exists to find.)
+      const atCover = at.coverScale ?? coverScale(imgW, imgH, VIEWPORT.width, height)
       reasons.push({
         code: at.reason,
         detail: at.reason === 'too-soft'
-          ? `crisp at ${VIEWPORT.height} CSS tall but not at ${height}: covering that window needs ${at.coverScale.toFixed(3)}x, over the ${CLARITY.toFixed(2)}x ceiling`
+          ? `crisp at ${VIEWPORT.height} CSS tall but not at ${height}: covering that window needs ${atCover.toFixed(3)}x, over the ${CLARITY.toFixed(2)}x ceiling`
           : `${at.reason} at ${VIEWPORT.width}x${height}`,
       })
       break
@@ -465,12 +489,43 @@ async function main() {
   for (const dir of [RAW, USED, NO_USED, PREVIEWS]) fs.mkdirSync(dir, { recursive: true })
 
   const record = readRecord(FACE_RECORD)
+  // `readRecord` returns null when the file is there but cannot be read as a
+  // record. Reconciling on that would treat every photo in used/ as unrecognised
+  // and move the whole library back into raw/ — the one failure in this project
+  // that is worse than refusing to run.
+  if (record === null) {
+    log(`REFUSING TO RUN: ${path.relative(ROOT, FACE_RECORD)} exists but could not be parsed.`)
+    log('  Every photo in used/ would look unrecognised and be moved back to raw/.')
+    log('  Inspect it, or delete it to rebuild the record from scratch (all photos')
+    log('  then count as unclassified and will be detected again).')
+    process.exitCode = 1
+    return
+  }
   const known = record.size
 
   // The record and the folders are brought back into agreement before anything
   // else looks at them — see reconcile() for the three cases it handles.
-  const fixed = reconcile(record)
+  //
+  // Not under --dry-run: reconcile MOVES photos, and the flag promises it does
+  // not. The report below still describes the drift, it just does not act on it.
+  const usedCount = fs.readdirSync(USED).filter(isPhoto).length
+  if (DRY) {
+    const wouldRequeue = fs.readdirSync(USED).filter(isPhoto).filter((f) => !record.has(f))
+    if (wouldRequeue.length) log(`[dry run] ${wouldRequeue.length} photo(s) in used/ have no record entry and would be moved back to raw/`)
+  }
+  const fixed = DRY
+    ? { requeued: [], dropped: [], orphaned: [], failed: [], skipped: true }
+    : reconcile(record)
+  if (fixed.requeued.length && !FORCE_REQUEUE && requeueLooksLikeDataLoss(fixed.requeued.length, usedCount)) {
+    log(`REFUSING: ${fixed.requeued.length} of ${usedCount} photos in used/ have no record entry.`)
+    log('  That many at once is a lost record, not a lost run — moving them would')
+    log('  empty the folder the plugin serves from. Nothing was moved. Re-run with')
+    log(`  --force-requeue if you really want them re-processed.`)
+    process.exitCode = 1
+    return
+  }
   if (fixed.requeued.length) log(`no face record for ${fixed.requeued.length} photo(s) in used/: moved back to raw/ to be processed`)
+  if (fixed.failed && fixed.failed.length) log(`could not move ${fixed.failed.length} of them back to raw/ (${fixed.failed.map((f) => f.code).join(', ')}); they stay in used/ and will be retried next run`)
   if (fixed.dropped.length) log(`dropped ${fixed.dropped.length} stale record entr(ies), ${fixed.orphaned.length} of them with no image at all`)
 
   const queue = fs.readdirSync(RAW).filter(isPhoto).sort()
@@ -502,7 +557,20 @@ async function main() {
   for (const file of batch) {
     const srcPath = path.join(RAW, file)
     const t0 = Date.now()
-    const r = await evaluate(srcPath, record.get(file), det)
+    // The whole per-file body is guarded, not just the filing half. Detecting a
+    // photo reads and decodes it, and `raw/` is documented as the folder the user
+    // writes to — so an undecodable download, or a file moved out from under the
+    // run, is an ordinary event. Uncaught it rejected out of this loop and took
+    // the run with it: no report written, up to ten fresh detections discarded,
+    // and the photos already filed in that run left in `used/` with no record.
+    let r
+    try {
+      r = await evaluate(srcPath, record.get(file), det)
+    } catch (err) {
+      log(`SKIP   ${file.slice(0, 30)}  (could not evaluate: ${err.code || err.message})`)
+      failures.push(file)
+      continue
+    }
     rows.push(r)
     if (!r.detection.cached) { fresh++; detectMs += r.detection.ms }
 
@@ -513,19 +581,31 @@ async function main() {
     log(`${tag} ${file.slice(0, 30)}  ${(r.width / r.height).toFixed(2)} faces=${r.faces} top=${r.topScore.toFixed(2)}${faceInfo}  ${Date.now() - t0}ms  ${detail}${cropInfo}`)
 
     if (!DRY) {
+      let moved
       try {
-        const moved = await fileVerdict(srcPath, r.verdict === 'keep' ? USED : NO_USED)
-        if (moved.note) log(`       (${moved.note})`)
-        // Nothing is filed, so there is no photo to draw a preview from — and the
-        // next run will classify it again anyway.
-        if (!moved.filed) { failures.push(file); continue }
-        await writePreview(moved.dest, path.join(PREVIEWS, file), r.face, r.subject, r.crop ? r.crop.crop : null)
+        moved = await fileVerdict(srcPath, r.verdict === 'keep' ? USED : NO_USED)
       } catch (err) {
         // One unreadable or unmovable photo is not a reason to abandon the queue:
         // it is reported, left where it is, and picked up by the next run.
         log(`       (could not file this one: ${err.code || err.message})`)
         failures.push(file)
         continue
+      }
+      if (moved.note) log(`       (${moved.note})`)
+      // Nothing was filed, so there is no photo to draw a preview from — and the
+      // next run will classify it again anyway.
+      if (!moved.filed) { failures.push(file); continue }
+      // The photo is IN ITS VERDICT FOLDER from here on, so the record has to
+      // follow it whatever happens to the thumbnail. This used to sit in the same
+      // try, and a locked or unreadable PREVIEWS/<file> — a thumbnail the user has
+      // open to look at, which is what previews are for — skipped the record
+      // update for a photo that had already been moved. A keep then landed in
+      // used/ with no entry, which drops it from the manifest: it silently stopped
+      // being a wallpaper, and reconcile moved it back to raw/ on the next run.
+      try {
+        await writePreview(moved.dest, path.join(PREVIEWS, file), r.face, r.subject, r.crop ? r.crop.crop : null)
+      } catch (err) {
+        log(`       (filed, but could not write its preview: ${err.code || err.message})`)
       }
     }
 
