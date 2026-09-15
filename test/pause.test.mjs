@@ -190,7 +190,7 @@ function makeWindow(doc) {
             items: [{
               file: 'a.jpg', width: 3000, height: 2000, scale: 0.509, offsetX: -300, offsetY: -100, side: 'left',
               subjectOnScreen: { lo: 0.2, hi: 0.6 }, subjectVertical: { top: 0, bottom: 1.2 },
-              crop: { x: 0, y: 0, w: 3000, h: 2000 }, wastedZoom: 0.01, fillsViewport: true,
+              crop: { x: 0, y: 0, w: 3000, h: 2000 }, wastedZoom: 0.01,
               faceOnScreen: { x: 0.3, y: 0.4 }, faceScreen: { left: 0.2, right: 0.4, top: 0.2, bottom: 0.5 },
               faceKpsScreen: [[0.25, 0.3], [0.35, 0.3], [0.3, 0.4], [0.27, 0.45], [0.33, 0.45]], score: 0.9,
             }],
