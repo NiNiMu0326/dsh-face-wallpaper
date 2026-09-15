@@ -1,0 +1,5 @@
+# pnpm 12 no longer reads build-script approval from package.json; it lives here.
+# onnxruntime-node and sharp both need their postinstall to fetch native binaries.
+allowBuilds:
+  onnxruntime-node: true
+  sharp: true

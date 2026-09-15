@@ -1,0 +1,34 @@
+# Nothing here is needed to use the plugin; everything here is either generated,
+# private, or somebody else's photos.
+
+node_modules/
+pnpm-lock.yaml
+package-lock.json
+
+# ── your photos ───────────────────────────────────────────────────────────────
+# The three folders are part of the project — their contents are not. The images
+# are yours, and the face record describes them, so it goes too.
+assets/photos/raw/*
+assets/photos/used/*
+assets/photos/no_used/*
+!assets/photos/*/.gitkeep
+assets/previews/
+
+# ── generated state ───────────────────────────────────────────────────────────
+data/
+*.log
+
+# ── local tooling, not part of the released project ───────────────────────────
+# The crawler is deliberately not open source: it is a scraper for one site, it
+# carries the author's own session handling, and it has nothing to do with the
+# wallpaper this project is about. Drop your own images into assets/photos/raw
+# instead — from a folder, a phone, a download, anything.
+crawler/
+.restart/
+
+# ── editor / OS ───────────────────────────────────────────────────────────────
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+*.swp

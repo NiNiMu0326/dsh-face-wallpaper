@@ -1,0 +1,14 @@
+# ============================================================================
+# dsh-face-wallpaper —— DSH bundle patch
+# ============================================================================
+# Mount declaration: DSH composes its tree by stacking bundle patches, and this
+# file inserts the plugin into the web profile's configuration.
+#
+# Install (local development):
+#   dsh plugin --profile web add link:<absolute path to this directory>
+# then restart `dsh web`.
+# ============================================================================
+
+- insert:
+    - id: dsh-face-wallpaper
+      name: dsh-face-wallpaper
