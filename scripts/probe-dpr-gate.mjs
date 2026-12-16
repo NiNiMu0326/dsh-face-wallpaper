@@ -16,9 +16,10 @@
  * restarted server means the gate and this census disagree, which is worth knowing
  * before trusting either.
  *
- * Run: node scripts/probe-dpr-gate.mjs [dpr]
+ * Run: node scripts/probe-dpr-gate.mjs [dpr]   (set DSH_URL to point at another server)
  */
-const ROUTE = 'http://127.0.0.1:3080/dsh-face-wallpaper/manifest.json'
+const BASE = (process.env.DSH_URL || 'http://127.0.0.1:3080').replace(/\/+$/, '')
+const ROUTE = BASE + '/dsh-face-wallpaper/manifest.json'
 const DPR = Number(process.argv[2] || 1.25)
 
 /** The reference viewport, and the window this library is judged for. */

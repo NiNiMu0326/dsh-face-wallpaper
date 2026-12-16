@@ -14,11 +14,32 @@ assets/photos/no_used/*
 !assets/photos/*/.gitkeep
 assets/previews/
 
+# Belt and braces: no photograph or image file should ever enter the repository,
+# wherever it was put. (The plugin needs no bundled images; only the ONNX model
+# and code are shipped.)
+*.jpg
+*.jpeg
+*.jpe
+*.png
+*.webp
+*.gif
+*.bmp
+*.avif
+*.heic
+*.heif
+*.tif
+*.tiff
+*.ico
+*.svg
+
 # ── generated state ───────────────────────────────────────────────────────────
 data/
 *.log
 
 # ── local tooling, not part of the released project ───────────────────────────
+# Local development notes: machine paths, personal wallpaper library, private
+# conventions. Never part of the open-source repository.
+AGENTS.md
 # The crawler is deliberately not open source: it is a scraper for one site, it
 # carries the author's own session handling, and it has nothing to do with the
 # wallpaper this project is about. Drop your own images into assets/photos/raw

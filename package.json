@@ -26,10 +26,14 @@
     }
   },
   "scripts": {
-    "test": "node test/geometry.test.mjs && node test/detect.test.mjs && node test/delete.test.mjs && node test/record.test.mjs && node test/pause.test.mjs && node test/switch.test.mjs",
+    "test": "node test/geometry.test.mjs && node test/detect.test.mjs && node test/delete.test.mjs && node test/record.test.mjs && node test/pause.test.mjs && node test/switch.test.mjs && node test/tone.test.mjs && node test/display.test.mjs",
     "classify": "node classifier/classify.mjs",
     "classify:all": "node classifier/classify.mjs --all",
-    "classify:dry": "node classifier/classify.mjs --dry-run"
+    "classify:dry": "node classifier/classify.mjs --dry-run",
+    "tone": "node scripts/measure-tone.mjs",
+    "tone:report": "node scripts/measure-tone.mjs --report",
+    "tone:list": "node scripts/measure-tone.mjs --list",
+    "display": "node scripts/build-display.mjs"
   },
   "dependencies": {
     "onnxruntime-node": "^1.29.0",

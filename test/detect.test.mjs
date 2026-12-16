@@ -1,5 +1,8 @@
 // The detection half of the pipeline: the landmark-refined box, and the two-pass
 // scan that finds faces a whole-image pass alone would lose.
+//
+// The second block needs a real photo and says so loudly when there is none — see
+// the note there. Block 1 always runs.
 import fs from 'node:fs'
 import path from 'node:path'
 import { createDetector, refineFromLandmarks } from '../lib/detect.js'
@@ -70,7 +73,19 @@ console.log('\n=== 2. the two-pass scan, against a real photo from the queue ===
   // are both exercised and merged, and that a face comes back with five points.
   const candidates = fs.existsSync(RAW) ? fs.readdirSync(RAW).filter((f) => /\.(jpe?g|png|webp)$/i.test(f)).slice(0, 3) : []
   if (!candidates.length) {
-    console.log('  (skipped: assets/photos/raw is empty — drop an image in and rerun)')
+    // LOUD on purpose. This block is the only positive control the detector has:
+    // detect.js records that feeding the model 0..1 instead of 0..255 collapses
+    // the objectness head to ~0 and the detector then returns nothing on every
+    // image, silently. `raw/` is empty in the normal state of a worked-in library
+    // — everything has been filed — so this block spends most of its life
+    // skipped, and "ALL PASS" must not be read as "the detector works".
+    //
+    // It does not borrow a photo from `used/` on purpose: the library is user
+    // data, and a test whose coverage depends on what happens to be in it would
+    // pass or fail by accident from one machine to the next.
+    console.log('  *** SKIPPED — the two-pass detector was NOT exercised ***')
+    console.log(`  ${path.relative(process.cwd(), RAW)} holds no image. Put any photo in it and re-run`)
+    console.log('  to get the real check (landmark rebuild, whole-image pass, tiled pass, merge).')
   } else {
     const det = await createDetector({})
     for (const file of candidates) {

@@ -1,7 +1,7 @@
 // Verifies solveCrop against a brute-force search: for every case the closed-form
 // answer must be feasible (full coverage, face in band) and no worse than the
 // numerically-found minimum scale.
-import { solveCrop, solveSubjectCrop, coverScale, coverFactor, clampedFacePosition, faceRangeAt, pickPrimaryFace, faceIoU, KEEPOUT, FACE_CLEARANCE, CLARITY_MAX_UPSCALE, cssClarityFor } from '../lib/geometry.js'
+import { solveCrop, solveSubjectCrop, coverScale, coverFactor, clampedFacePosition, faceRangeAt, pickPrimaryFace, faceIoU, KEEPOUT, FACE_CLEARANCE, CLARITY_MAX_UPSCALE, cssClarityFor, manualCrop, USER_MIN_ZOOM, USER_MAX_ZOOM } from '../lib/geometry.js'
 
 let failures = 0
 let checks = 0
@@ -300,8 +300,10 @@ console.log('\n=== 8. the shipped solver: the clearance point is what leaves the
   // The production path is solveSubjectCrop (the host and the classifier both go
   // through it); solveCrop above is the older closed form the other sections
   // exercise. This section checks the rule the dock preview draws: the divider
-  // FACE_CLEARANCE across the face box is outside KEEPOUT, and a third of the
-  // face may therefore overlap it.
+  // FACE_CLEARANCE across the face box — measured from the box's LEFT edge, on
+  // both sides — is outside KEEPOUT. How much of the face that leaves overlapping
+  // differs by side (a third on the left, up to two thirds on the right by
+  // geometry alone); see the note on FACE_CLEARANCE in lib/geometry.js.
   const W = 1528, H = 680
   const view = { width: W, height: H }
   const subject = (fx, fy, frac) => {
@@ -340,6 +342,18 @@ console.log('\n=== 8. the shipped solver: the clearance point is what leaves the
       const derived = box.left + (box.right - box.left) * FACE_CLEARANCE
       if (Math.abs(derived - pt) > 1e-9) fail(`fx=${fx} face=${frac}: faceBoxOnScreen disagrees with the placement`)
       else ok('reported box agrees with the rule')
+      // The side actually aimed at has to be REPORTED, not merely used: the
+      // classifier's 'framed' note prints it, and it read `undefined` for as long
+      // as solveSubjectCrop never returned the field. Every sample here has a
+      // usable face, so a null side is a failure in its own right.
+      if (s.side !== 'left' && s.side !== 'right') fail(`fx=${fx} face=${frac}: side is ${JSON.stringify(s.side)}, not 'left' or 'right'`)
+      else ok('the side aimed at is named')
+      // …and it has to be the side the box actually landed on, or the note would
+      // describe a placement the window is not showing.
+      const centre = (box.left + box.right) / 2
+      if (centre < KEEPOUT.left && s.side !== 'left') fail(`fx=${fx} face=${frac}: box settled left of the band but side=${s.side}`)
+      else if (centre > KEEPOUT.right && s.side !== 'right') fail(`fx=${fx} face=${frac}: box settled right of the band but side=${s.side}`)
+      else ok('the named side agrees with where the box settled')
       // The relaxation is real: the old rule (whole box clear) wants more zoom,
       // or cannot do it at all.
       const oldPt = sub.face.x + sub.face.w
@@ -470,6 +484,44 @@ console.log('\n=== 9. the clarity ceiling: nothing ships enlarged past the densi
   const ungated = solveSubjectCrop({ imgW: 960, imgH: 1280, px0: 200, px1: 700, py0: 200, py1: 1200, face: { x: 380, y: 240, w: 150, h: 190 } }, view, { clarity: 0 })
   if (!ungated.ok) fail('clarity: 0 did not restore the pre-gate behaviour')
   else ok(`clarity: 0 disables the ceiling (solves at ${ungated.scale.toFixed(3)}x)`)
+}
+
+// ── manualCrop: the user's own framing ────────────────────────────────────────
+{
+  const vp = { width: 1528, height: 732 }
+  const imgW = 3000, imgH = 2000
+  const fit = Math.min(vp.width / imgW, vp.height / imgH)
+
+  // zoom 1 = the WHOLE photo, contained and centred on the short axis.
+  const whole = manualCrop({ zoom: 1, cx: 0.5, cy: 0.5 }, imgW, imgH, vp)
+  if (!whole.ok) fail('manualCrop refused zoom 1')
+  else if (Math.abs(whole.scale - fit) > 1e-9) fail(`zoom 1 scale ${whole.scale} != contain ${fit}`)
+  else if (Math.abs(whole.bgW - imgW * fit) > 1e-6 || Math.abs(whole.bgH - imgH * fit) > 1e-6) fail('zoom 1 did not size the image to contain')
+  else if (Math.abs(whole.offsetX - (vp.width - whole.bgW) / 2) > 1e-6 || Math.abs(whole.offsetY - (vp.height - whole.bgH) / 2) > 1e-6) fail('zoom 1 did not centre the image on the short axis')
+  else if (Math.abs(whole.cx - 0.5) > 1e-9 || Math.abs(whole.cy - 0.5) > 1e-9) fail('zoom 1 did not report a centred centre')
+  else ok('zoom 1 contains the whole photo and centres the short axis')
+
+  // At zoom 2 the image covers the viewport; the centre maps to the window centre.
+  const zoomed = manualCrop({ zoom: 2, cx: 0.4, cy: 0.6 }, imgW, imgH, vp)
+  const cxScreen = (0.4 * zoomed.bgW + zoomed.offsetX) / vp.width
+  const cyScreen = (0.6 * zoomed.bgH + zoomed.offsetY) / vp.height
+  if (Math.abs(cxScreen - 0.5) > 1e-9 || Math.abs(cyScreen - 0.5) > 1e-9) fail(`centre (0.4,0.6) landed at screen (${cxScreen},${cyScreen})`)
+  else if (zoomed.bgW < vp.width - 1e-9 || zoomed.bgH < vp.height - 1e-9) fail('zoom 2 did not cover the viewport')
+  else ok('zoom 2 covers the viewport and puts the requested image point at the window centre')
+
+  // Panning is clamped to the image: an out-of-range centre is reported back clamped.
+  const edge = manualCrop({ zoom: 2, cx: -5, cy: 9 }, imgW, imgH, vp)
+  if (Math.abs(edge.offsetX) > 1e-9) fail(`pan past the left edge left offsetX=${edge.offsetX}`)
+  else if (Math.abs(edge.offsetY - (vp.height - edge.bgH)) > 1e-9) fail(`pan past the bottom edge left offsetY=${edge.offsetY}`)
+  else if (edge.cx < 0 || edge.cx > 1 || edge.cy < 0 || edge.cy > 1) fail('clamped centre escaped [0,1]')
+  else ok('panning stops at the image edges and reports the clamped centre')
+
+  // The stored zoom is bounded on both sides, and the user's framing ignores
+  // clarity/face rules entirely: a photo with no face is still served.
+  const low = manualCrop({ zoom: 0.01, cx: 0.5, cy: 0.5 }, imgW, imgH, vp)
+  const high = manualCrop({ zoom: 999, cx: 0.5, cy: 0.5 }, imgW, imgH, vp)
+  if (Math.abs(low.zoom - USER_MIN_ZOOM) > 1e-9 || Math.abs(high.zoom - USER_MAX_ZOOM) > 1e-9) fail('manual zoom bounds are not enforced')
+  else ok('manual zoom is clamped to [1, 10]')
 }
 
 console.log(`\n${failures === 0 ? 'ALL PASS' : failures + ' FAILURES'}  (${checks} assertions passed)`)

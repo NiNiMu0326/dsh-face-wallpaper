@@ -302,9 +302,12 @@ async function evaluate(srcPath, recorded, det) {
   }
 
   if (crop.ok) {
+    // `crop.side` is null for a crop placed from the subject's outline with no
+    // usable face — the solver names the side it aimed at, and there was none.
+    const aimed = crop.side ? ` on the ${crop.side}` : ' with no face to aim at'
     notes.push({
       code: 'framed',
-      detail: `figure spans x=${crop.subjectOnScreen.lo.toFixed(3)}–${crop.subjectOnScreen.hi.toFixed(3)} (${(crop.shownFracW * 100).toFixed(0)}% of its width shown), S=${crop.scale.toFixed(3)} on the ${crop.side}, ${crop.wastedZoom <= 1e-6 ? 'no magnification beyond cover' : `+${crop.wastedZoom.toFixed(3)} over cover`}`,
+      detail: `figure spans x=${crop.subjectOnScreen.lo.toFixed(3)}–${crop.subjectOnScreen.hi.toFixed(3)} (${(crop.shownFracW * 100).toFixed(0)}% of its width shown), S=${crop.scale.toFixed(3)}${aimed}, ${crop.wastedZoom <= 1e-6 ? 'no magnification beyond cover' : `+${crop.wastedZoom.toFixed(3)} over cover`}`,
     })
     if (crop.wastedZoom > 1e-6 && crop.scale >= MAX_SCALE - 1e-9) {
       reasons.push({ code: 'at-scale-ceiling', detail: `needed ${crop.scale.toFixed(3)}x, the configured ceiling` })
@@ -506,24 +509,36 @@ async function main() {
   // The record and the folders are brought back into agreement before anything
   // else looks at them — see reconcile() for the three cases it handles.
   //
-  // Not under --dry-run: reconcile MOVES photos, and the flag promises it does
-  // not. The report below still describes the drift, it just does not act on it.
+  // TWO calls, and the order between them is the whole value of the guard below.
+  // The first is a PLAN (`apply: false`): it computes the requeue list and moves
+  // nothing, so the data-loss check gets to judge the requeue while it is still
+  // just a list. Only a plan that survives is applied.
+  //
+  // Asking after the fact — which is what this did — meant the guard reported
+  // "Nothing was moved" about a `used/` that `reconcile` had already emptied, and
+  // the library had to be re-detected in full to get it back. The guard was never
+  // wrong about the verdict; it was answering one call too late to matter.
+  //
+  // --dry-run stops at the plan, which is what the flag promises: the report
+  // describes the drift, and nothing acts on it.
   const usedCount = fs.readdirSync(USED).filter(isPhoto).length
+  const plan = reconcile(record, undefined, { apply: false })
+  const lostRecord = plan.requeued.length > 0 && requeueLooksLikeDataLoss(plan.requeued.length, usedCount)
   if (DRY) {
-    const wouldRequeue = fs.readdirSync(USED).filter(isPhoto).filter((f) => !record.has(f))
-    if (wouldRequeue.length) log(`[dry run] ${wouldRequeue.length} photo(s) in used/ have no record entry and would be moved back to raw/`)
+    if (plan.requeued.length) log(`[dry run] ${plan.requeued.length} photo(s) in used/ have no record entry and would be moved back to raw/`)
+    if (lostRecord && !FORCE_REQUEUE) log('  …and a real run would REFUSE to do it: that many at once reads as a lost record, not a lost run')
   }
-  const fixed = DRY
-    ? { requeued: [], dropped: [], orphaned: [], failed: [], skipped: true }
-    : reconcile(record)
-  if (fixed.requeued.length && !FORCE_REQUEUE && requeueLooksLikeDataLoss(fixed.requeued.length, usedCount)) {
-    log(`REFUSING: ${fixed.requeued.length} of ${usedCount} photos in used/ have no record entry.`)
+  if (lostRecord && !FORCE_REQUEUE) {
+    log(`REFUSING: ${plan.requeued.length} of ${usedCount} photos in used/ have no record entry.`)
     log('  That many at once is a lost record, not a lost run — moving them would')
     log('  empty the folder the plugin serves from. Nothing was moved. Re-run with')
     log(`  --force-requeue if you really want them re-processed.`)
     process.exitCode = 1
     return
   }
+  const fixed = DRY
+    ? { requeued: [], dropped: [], orphaned: [], failed: [], skipped: true }
+    : reconcile(record)
   if (fixed.requeued.length) log(`no face record for ${fixed.requeued.length} photo(s) in used/: moved back to raw/ to be processed`)
   if (fixed.failed && fixed.failed.length) log(`could not move ${fixed.failed.length} of them back to raw/ (${fixed.failed.map((f) => f.code).join(', ')}); they stay in used/ and will be retried next run`)
   if (fixed.dropped.length) log(`dropped ${fixed.dropped.length} stale record entr(ies), ${fixed.orphaned.length} of them with no image at all`)
